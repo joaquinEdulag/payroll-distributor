@@ -1,0 +1,4 @@
+[
+  {"name":"firma","enabled":true,"priority":1,"pattern":"^RE[_-](?P<company>[0-9]{4})[_-]Semanal[_-](?P<year>[0-9]{4})[_-](?P<week>[0-9]{1,2})[_-](?P<employee>[0-9]{3})[_-][A-Za-z0-9]+[.]pdf$"},
+  {"name":"correo","enabled":true,"priority":2,"pattern":"^RE(?P<company>[0-9]{4})S(?P<year>[0-9]{4})[_-](?P<week>[0-9]{1,2})[_-](?P<employee>[0-9]{3})[_-][A-Za-z0-9]+[.]pdf$"}
+]

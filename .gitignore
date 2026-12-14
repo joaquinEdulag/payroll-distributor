@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+certs/*
+!certs/.gitkeep
+config/employees.json
+/data/
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+*.zip

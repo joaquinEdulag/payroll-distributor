@@ -1,0 +1,33 @@
+services:
+  payroll:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - '${APP_BIND:-10.9.25.19}:${APP_PORT:-8090}:8080'
+    volumes:
+      - payroll_data:/data
+      - ./config:/app/config:ro
+      - ./certs:/app/certs:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, python, -c, "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health',timeout=3))['worker_alive']"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+volumes:
+  payroll_data:
