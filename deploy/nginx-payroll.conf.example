@@ -1,0 +1,36 @@
+# EXAMPLE ONLY: use the real internal DNS name and certificate paths.
+# The nginx_proxy container must join the external payroll_proxy network.
+# Do not overwrite the existing proxy configuration.
+server {
+    listen 443 ssl;
+    server_name nominas.example.internal;
+    ssl_certificate /etc/nginx/certs/nominas.crt;
+    ssl_certificate_key /etc/nginx/certs/nominas.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Default ZIP limit is 500 MiB + multipart allowance. Adjust with MAX_ZIP_SIZE_MB.
+    client_max_body_size 501m;
+    client_body_timeout 120s;
+    location / {
+        # Avoid logging OIDC callback query strings and confidential document URLs.
+        access_log off;
+        # Docker DNS: resolve again after a container recreation, without
+        # restarting the existing nginx_proxy on each application deployment.
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        set $payroll_backend http://payroll-distributor:8080;
+        proxy_pass $payroll_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+}
+# Optional HTTP redirect for this specific host. Add only if appropriate for the proxy.
+server {
+    listen 80;
+    server_name nominas.example.internal;
+    return 301 https://nominas.example.internal$request_uri;
+}

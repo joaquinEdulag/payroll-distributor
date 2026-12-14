@@ -10,3 +10,8 @@ __pycache__/
 .venv/
 *.pyc
 *.zip
+
+.deploy-backups/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

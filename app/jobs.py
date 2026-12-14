@@ -1,4 +1,4 @@
-import fcntl
+from .locking import try_lock
 import json
 import logging
 import sqlite3
@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .archive import ArchiveError
+from .catalog import Catalog
+from .sync import synchronize
 from .graph import Graph, GraphError
 from .processor import Processor
 
@@ -41,7 +43,12 @@ class Store:
                 report TEXT, error TEXT)''')
             conn.execute('''CREATE TABLE IF NOT EXISTS uncertain_periods (
                 period TEXT PRIMARY KEY, job_id TEXT NOT NULL, created_at TEXT NOT NULL)''')
+            columns={r['name'] for r in conn.execute('PRAGMA table_info(jobs)')}
+            for name,definition in [('kind',"TEXT NOT NULL DEFAULT 'import'"),('actor',"TEXT NOT NULL DEFAULT 'legacy'"),('actor_name',"TEXT NOT NULL DEFAULT 'Operador anterior'")]:
+                if name not in columns:
+                    conn.execute(f'ALTER TABLE jobs ADD COLUMN {name} {definition}')
             conn.commit()
+        self.catalog=Catalog(s)
 
     def connect(self):
         conn = sqlite3.connect(self.db, timeout=30)
@@ -56,7 +63,7 @@ class Store:
         with closing(self.connect()) as conn:
             return conn.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
 
-    def enqueue(self, job_id, filename, preview, temporary):
+    def enqueue(self, job_id, filename, preview, temporary, actor="legacy", actor_name="Operador anterior"):
         destination = self.spool / (job_id + '.zip')
         with closing(self.connect()) as conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -65,12 +72,27 @@ class Store:
                 raise QueueFull
             temporary.replace(destination)
             try:
-                conn.execute('INSERT INTO jobs(id,filename,preview,status,created_at) VALUES(?,?,?,?,?)',
-                             (job_id,filename,int(preview),'queued',now()))
+                conn.execute('INSERT INTO jobs(id,filename,preview,status,created_at,actor,actor_name) VALUES(?,?,?,?,?,?,?)',
+                             (job_id,filename,int(preview),'queued',now(),actor,actor_name))
                 conn.commit()
             except Exception:
                 destination.unlink(missing_ok=True)
                 raise
+
+    def enqueue_sync(self,job_id,actor,actor_name):
+        with closing(self.connect()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            if c.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]>=self.s.max_pending:
+                raise QueueFull
+            if c.execute("SELECT 1 FROM jobs WHERE kind='sync' AND status IN ('queued','running')").fetchone():
+                raise QueueFull
+            c.execute("INSERT INTO jobs(id,filename,preview,status,created_at,kind,actor,actor_name) VALUES(?,?,0,'queued',?,'sync',?,?)",
+                      (job_id,'Sincronizacion SharePoint',now(),actor,actor_name))
+
+    def list_jobs(self,limit=100,offset=0):
+        with closing(self.connect()) as c:
+            rows=c.execute('SELECT id FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?',(limit,offset)).fetchall()
+        return [job for r in rows if (job:=self.get(r['id']))]
 
     def get(self, job_id, include_report=False):
         with closing(self.connect()) as conn:
@@ -103,6 +125,13 @@ class Store:
         self.execute('UPDATE jobs SET processed=?,total=? WHERE id=?',(done,total,job_id))
 
     def finish(self, job_id, status, report=None, error=None):
+        job=self.get(job_id)
+        if job:
+            self.catalog.audit(job['kind']+'_finished',job['actor'],job['actor_name'],
+                               {'job_id':job_id,'filename':job['filename'],'preview':job['preview'],'status':status,
+                                'summary':(report or {}).get('summary',{}),'error':error,
+                                'issues':[ {k:v for k,v in r.items() if k in ('file','company','employee','year','week','status','reason','metadata_warning','review_reason')} for r in (report or {}).get('files',[]) if r.get('status') in ('rejected','error','review') or r.get('metadata_warning') or r.get('review_reason')]},
+                                'finish:'+job_id+':'+str(job['attempts']))
         self.execute('UPDATE jobs SET status=?,finished_at=?,report=?,error=? WHERE id=?',
                      (status,now(),json.dumps(report,ensure_ascii=False) if report is not None else None,error,job_id))
         (self.spool / (job_id+'.zip')).unlink(missing_ok=True)
@@ -155,10 +184,10 @@ class Worker:
 
     def run(self):
         # One worker per shared local Docker volume, including across restarts.
-        with (self.store.dir/'worker.lock').open('a') as lock:
+        with (self.store.dir/'worker.lock').open('a+b') as lock:
             while not self.stop_event.is_set():
                 try:
-                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    try_lock(lock)
                     break
                 except BlockingIOError:
                     self.stop_event.wait(1)
@@ -180,11 +209,15 @@ class Worker:
         job_id = job['id']
         try:
             with self.graph_factory(self.store.s) as graph:
-                preview = bool(job['preview']) or self.store.s.dry_run
-                report = Processor(self.store.s,graph,preview,guard=self.store,job_id=job_id).process(self.store.spool/(job_id+'.zip'),
-                         lambda done,total:self.store.progress(job_id,done,total))
+                progress=lambda done,total:self.store.progress(job_id,done,total)
+                if job['kind']=='sync':
+                    report=synchronize(self.store.s,graph,self.store.catalog,job,progress)
+                    status='completed_with_errors' if any(report['summary'].get(k) for k in ('issues','multiple_periods')) else 'completed'
+                else:
+                    preview = bool(job['preview']) or self.store.s.dry_run
+                    report = Processor(self.store.s,graph,preview,guard=self.store,job_id=job_id,catalog=self.store.catalog).process(self.store.spool/(job_id+'.zip'),progress)
+                    status = 'completed_with_errors' if any(report['summary'].get(k) for k in ('error','rejected','review')) or any(r.get('review_reason') or r.get('metadata_warning') for r in report['files']) else 'completed'
                 report['attempt'] = job['attempts']+1
-                status = 'completed_with_errors' if any(report['summary'].get(k) for k in ('error','rejected')) else 'completed'
                 self.store.finish(job_id,status,report)
         except (ArchiveError, GraphError) as e:
             self.store.finish(job_id,'failed',error=str(e))

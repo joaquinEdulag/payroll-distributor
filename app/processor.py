@@ -1,4 +1,5 @@
 import collections
+import hashlib
 import zipfile
 from dataclasses import asdict
 from pathlib import PurePosixPath
@@ -14,9 +15,10 @@ class Conflict(ValueError):
 
 
 class Processor:
-    def __init__(self, s, graph, preview, guard=None, job_id=None):
+    def __init__(self, s, graph, preview, guard=None, job_id=None, catalog=None):
         self.s, self.g, self.preview = s, graph, preview
-        self.guard, self.job_id = guard, job_id
+        self.guard, self.job_id, self.catalog = guard, job_id, catalog
+        self.employee_folder = self.year_folder = None
         self.parser = Parser(s)
         self.cache = {}
         self.root = None
@@ -59,12 +61,15 @@ class Processor:
         employee = segment(f'{p.employee} - {self.s.employees[p.company][p.employee]["nombre"]}')
         e, name = self.folder(c, employee, path, employee=p.employee)
         path.append(name)
+        self.employee_folder = next((x for x in self.children(c) if x['id']==e),None)
         y, name = self.folder(e, str(p.year), path)
         path.append(name)
+        self.year_folder = next((x for x in self.children(e) if x['id']==y),None)
         return y, path
 
     def existing(self, parent, p):
         periods = set()
+        self.existing_items = []
         for item in self.children(parent):
             name = item['name']
             if 'folder' in item:
@@ -82,7 +87,19 @@ class Processor:
             if (other.company, other.employee, other.year) != (p.company, p.employee, p.year):
                 raise Conflict('pdf_existente_en_carpeta_incorrecta')
             periods.add(other.identity)
+            if other.identity == p.identity:
+                self.existing_items.append((other,item))
         return periods
+
+    def record_existing(self, p, filename, row):
+        if not self.catalog or self.preview:
+            return
+        for other,item in self.existing_items:
+            self.catalog.record_document(other,self.g.drive_id,item,self.employee_folder,self.year_folder)
+        if len(self.existing_items)>1 or any(item['name'].casefold()!=filename.casefold() for _,item in self.existing_items):
+            row['review_reason']='periodo_existente_revisar_comprobante'
+            self.catalog.issue('import','periodo_existente_revisar_comprobante',*p.identity,
+                               {'incoming':filename,'existing':sorted(x['name'] for _,x in self.existing_items)})
 
     def process(self, archive, progress=lambda n, total: None):
         rows = []
@@ -109,7 +126,8 @@ class Processor:
                     if p.employee not in self.s.employees.get(p.company, {}):
                         raise Conflict('empleado_desconocido')
                     # Validate every candidate before choosing a preferred format.
-                    read_pdf(z, item, self.s)
+                    data = read_pdf(z, item, self.s)
+                    row["sha256"] = hashlib.sha256(data).hexdigest()
                     candidates[p.identity].append((p, item, row))
                 except (ParseError, ArchiveError, Conflict, ValueError) as e:
                     row.update(status='rejected', reason=str(e))
@@ -120,6 +138,15 @@ class Processor:
             for identity, group in candidates.items():
                 group.sort(key=lambda g: (g[0].priority,g[0].filename.casefold(),g[2]['entry']))
                 p, item, row = group[0]
+                # Identical bytes can be alternate names; different PDFs for one
+                # period may be extraordinary/substitute receipts, never select one.
+                if len({r['sha256'] for _,_,r in group})>1:
+                    for _,_,r in group:
+                        r.update(status='review',reason='comprobantes_distintos_mismo_periodo')
+                    if self.catalog and not self.preview:
+                        self.catalog.issue('import','comprobantes_distintos_mismo_periodo',*identity,
+                                           {'files':sorted((r['file'],r['sha256']) for _,_,r in group)})
+                    done+=len(group); progress(done,len(rows)); continue
                 try:
                     parent, path = self.target(p)
                     filename = p.filename if self.s.preserve_name else p.canonical
@@ -128,6 +155,7 @@ class Processor:
                     row['destination'] = '/'.join((*path,filename))
                     if p.identity in self.existing(parent,p):
                         row.update(status='duplicate_sharepoint',reason='periodo_existente')
+                        self.record_existing(p,filename,row)
                         if self.guard and not self.preview:
                             self.guard.clear_period(p.identity)
                     elif self.guard and self.guard.uncertain(p.identity):
@@ -145,17 +173,32 @@ class Processor:
                             self.cache.pop(parent,None)
                             if p.identity in self.existing(parent,p):
                                 row.update(status='duplicate_sharepoint', reason='periodo_encontrado_tras_error_carga')
+                                self.record_existing(p,filename,row)
                                 if self.guard:
                                     self.guard.clear_period(p.identity)
                             else:
                                 raise
                         else:
-                            self.cache[parent] = self.children(parent) + [{'id':uploaded_id,'name':filename,'file':{}}]
-                            row.update(status='uploaded')
+                            uploaded = {'id':uploaded_id,'name':filename,'file':{}}
+                            self.cache[parent] = self.children(parent) + [uploaded]
+                            row.update(status='uploaded',item_id=uploaded_id)
+                            if self.catalog:
+                                try:
+                                    metadata=self.g.item(uploaded_id)
+                                    if metadata.get('id')!=uploaded_id or metadata.get('name')!=filename or 'file' not in metadata:
+                                        raise GraphError('metadatos_documento_no_coinciden')
+                                    uploaded.update(metadata)
+                                except GraphError:
+                                    # Upload already confirmed. Persist the ID even if
+                                    # metadata is temporarily unavailable; sync fills it.
+                                    row['metadata_warning']='sincronizar_metadatos'
+                                self.catalog.record_document(p,self.g.drive_id,uploaded,self.employee_folder,self.year_folder,uploaded=True)
                             if self.guard:
                                 self.guard.clear_period(p.identity)
                 except (Conflict, ParseError, ArchiveError) as e:
                     row.update(status='rejected',reason=str(e))
+                    if self.catalog and not self.preview:
+                        self.catalog.issue('import',str(e),*p.identity,{'filename':p.filename})
                 except GraphError as e:
                     row.update(status='error',reason=e.code)
                     if e.status in (401,403):

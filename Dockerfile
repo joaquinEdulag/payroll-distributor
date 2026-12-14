@@ -1,5 +1,7 @@
 FROM python:3.13-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 TMPDIR=/data/tmp
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.title="Payroll Distributor" org.opencontainers.image.revision="$VCS_REF"
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \

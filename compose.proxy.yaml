@@ -1,0 +1,13 @@
+# Optional: set COMPOSE_FILE=compose.yaml:compose.proxy.yaml in .env (Debian).
+# Create the external network and connect nginx_proxy before use. See DEPLOY.md.
+services:
+  payroll:
+    networks:
+      default: {}
+      payroll_proxy:
+        aliases:
+          - payroll-distributor
+networks:
+  payroll_proxy:
+    external: true
+    name: payroll_proxy

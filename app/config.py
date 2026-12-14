@@ -69,11 +69,20 @@ class Settings:
     max_year: int = 2100
     min_week: int = 1
     max_week: int = 53
+    max_sync_items: int = 250000
+    auth_mode: str = "key"
+    ui_client_id: str = ""
+    ui_client_secret: str = ""
+    public_url: str = ""
+    session_hours: int = 8
 
     @classmethod
     def from_env(cls):
         api_key = os.getenv('API_KEY', '')
-        if len(api_key) < 32 or api_key.startswith('CHANGE_ME'):
+        auth_mode = os.getenv('AUTH_MODE', 'key').lower()
+        if auth_mode not in ('key','entra'):
+            raise ValueError('AUTH_MODE debe ser key o entra')
+        if auth_mode == 'key' and (len(api_key) < 32 or api_key.startswith('CHANGE_ME')):
             raise ValueError('API_KEY: generar un valor aleatorio de al menos 32 caracteres')
         tenant = str(UUID(os.environ['AZURE_TENANT_ID']))
         client = str(UUID(os.environ['AZURE_CLIENT_ID']))
@@ -126,7 +135,15 @@ class Settings:
                 dry_run=env_bool('DRY_RUN',True), preserve_name=env_bool('PRESERVE_ORIGINAL_FILENAME',True),
                 create_company=env_bool('CREATE_COMPANY_FOLDER',False), strict_existing=env_bool('STRICT_EXISTING_PDFS',True),
                 min_year=env_int('MIN_YEAR',1900,1,9999),max_year=env_int('MAX_YEAR',2100,1,9999),
-                min_week=env_int('MIN_WEEK',1,1,53),max_week=env_int('MAX_WEEK',53,1,53))
+                min_week=env_int('MIN_WEEK',1,1,53),max_week=env_int('MAX_WEEK',53,1,53),
+                max_sync_items=env_int('MAX_SYNC_ITEMS',250000,1,2000000),auth_mode=auth_mode,
+                ui_client_id=os.getenv('ENTRA_UI_CLIENT_ID',''),ui_client_secret=os.getenv('ENTRA_UI_CLIENT_SECRET',''),
+                public_url=os.getenv('APP_PUBLIC_URL','').rstrip('/'),session_hours=env_int('SESSION_HOURS',8,1,24))
+        if auth_mode == 'entra':
+            s.ui_client_id=str(UUID(s.ui_client_id))
+            u=urlsplit(s.public_url)
+            if not s.ui_client_secret or s.ui_client_id==s.client_id or u.scheme!='https' or not u.hostname or u.username or u.password or u.path or u.query or u.fragment:
+                raise ValueError('Entra UI: app separada, secreto y APP_PUBLIC_URL HTTPS sin ruta requeridos')
         if s.min_year > s.max_year or s.min_week > s.max_week or s.max_pdf > s.max_expanded:
             raise ValueError('Rangos de configuracion invalidos')
         if not s.drive_id and not s.library.strip():

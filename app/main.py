@@ -1,5 +1,4 @@
 import asyncio
-import hmac
 import logging
 import os
 import uuid
@@ -8,6 +7,9 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from .auth import Auth
+from .api import attach
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.datastructures import UploadFile
 from starlette.concurrency import run_in_threadpool
@@ -32,6 +34,7 @@ def create_app(settings=None, *, start_worker=True):
         Parser(s)
         app.state.settings = s
         app.state.store = Store(s)
+        app.state.auth = Auth(s)
         app.state.upload_lock = asyncio.Lock()
         worker = Worker(app.state.store)
         app.state.worker = worker
@@ -43,11 +46,37 @@ def create_app(settings=None, *, start_worker=True):
             if start_worker:
                 await run_in_threadpool(worker.stop)
 
-    app = FastAPI(title='Distribuidor de recibos de nomina',version='1.0.0',lifespan=lifespan)
+    app = FastAPI(title='Distribuidor de recibos de nomina',version='2.0.0',lifespan=lifespan)
 
     def require_key(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
-        if not credentials or not hmac.compare_digest(credentials.credentials.encode(),request.app.state.settings.api_key.encode()):
-            raise HTTPException(401,'Autenticacion requerida',headers={'WWW-Authenticate':'Bearer'})
+        request.state.actor=request.app.state.auth.authenticate(request,credentials)
+        return request.state.actor
+
+    def require_write(request:Request, actor=Depends(require_key)):
+        if not actor.can_write:
+            raise HTTPException(403,'Rol de solo consulta')
+        return actor
+
+    @app.get('/auth/mode')
+    def auth_mode(request:Request):
+        return {'mode':request.app.state.settings.auth_mode}
+
+    @app.get('/auth/login')
+    def login(request:Request):
+        return request.app.state.auth.login()
+
+    @app.get('/auth/callback')
+    def callback(request:Request):
+        return request.app.state.auth.callback(request)
+
+    @app.get('/auth/me',dependencies=[Depends(require_key)])
+    def me(request:Request):
+        a=request.state.actor
+        return {'id':a.id,'name':a.name,'role':a.role,'can_write':a.can_write}
+
+    @app.post('/auth/logout',dependencies=[Depends(require_key)])
+    def logout(request:Request):
+        return request.app.state.auth.logout(request)
 
     @app.middleware('http')
     async def protect_response(request, call_next):
@@ -56,11 +85,13 @@ def create_app(settings=None, *, start_worker=True):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
+        if request.app.state.settings.auth_mode=='entra':
+            response.headers['Strict-Transport-Security']='max-age=31536000'
         return response
 
     @app.get('/',response_class=HTMLResponse,include_in_schema=False)
     def index():
-        return HTMLResponse(Path(__file__).with_name('index.html').read_text(encoding='utf-8'),headers={'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
+        return HTMLResponse(Path(__file__).with_name('index.html').read_text(encoding='utf-8'),headers={'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
 
     @app.get('/api/v1/health')
     def health(request: Request):
@@ -115,18 +146,18 @@ def create_app(settings=None, *, start_worker=True):
                     if size == 0:
                         raise HTTPException(422,'ZIP vacio')
                     try:
-                        await run_in_threadpool(store.enqueue,job_id,name,preview,tmp)
+                        await run_in_threadpool(store.enqueue,job_id,name,preview,tmp,request.state.actor.id,request.state.actor.name)
                     except QueueFull:
                         raise HTTPException(429,'Cola llena') from None
             finally:
                 tmp.unlink(missing_ok=True)
             return {'id':job_id,'status':'queued','preview':preview,'status_url':f'/api/v1/jobs/{job_id}','report_url':f'/api/v1/jobs/{job_id}/report'}
 
-    @app.post('/api/v1/payroll/preview',status_code=202,dependencies=[Depends(require_key)],openapi_extra=UPLOAD_SCHEMA)
+    @app.post('/api/v1/payroll/preview',status_code=202,dependencies=[Depends(require_write)],openapi_extra=UPLOAD_SCHEMA)
     async def preview(request:Request):
         return await receive(request,True)
 
-    @app.post('/api/v1/payroll/upload',status_code=202,dependencies=[Depends(require_key)],openapi_extra=UPLOAD_SCHEMA)
+    @app.post('/api/v1/payroll/upload',status_code=202,dependencies=[Depends(require_write)],openapi_extra=UPLOAD_SCHEMA)
     async def upload(request:Request):
         return await receive(request,False)
 
@@ -146,6 +177,8 @@ def create_app(settings=None, *, start_worker=True):
             raise HTTPException(409,'Trabajo aun en proceso')
         return job
 
+    attach(app,require_key,require_write)
+    app.mount('/static', StaticFiles(directory=Path(__file__).with_name('static')), name='static')
     return app
 
 

@@ -31,19 +31,20 @@ def make_zip(tmp_path):
 
 class FakeGraph:
     def __init__(self):
-        self.tree={'root':[]}; self.uploads=[]; self.folders=[]
+        self.tree={'root':[]}; self.uploads=[]; self.folders=[]; self.drive_id='drive-test'
         for name in ('edu','pent','teq'):
             self.create_folder('root',name)
         self.folders=[]
     def connect(self): return 'root'
     def children(self,parent): return list(self.tree[parent])
     def create_folder(self,parent,name):
-        new={'id':str(len(self.tree)),'name':name,'folder':{}}
+        new={'id':str(len(self.tree)),'name':name,'folder':{},'webUrl':'https://example.sharepoint.com/folders/'+str(len(self.tree))}
         self.tree[new['id']]=[]; self.tree[parent].append(new); self.folders.append(name); return new
     def upload(self,parent,name,data):
         assert name not in [x['name'] for x in self.tree[parent]]
-        new={'id':'f'+str(len(self.uploads)), 'name':name,'file':{}}
+        new={'id':'f'+str(len(self.uploads)), 'name':name,'file':{},'webUrl':'https://example.sharepoint.com/files/f'+str(len(self.uploads))}
         self.tree[parent].append(new); self.uploads.append((parent,name,data)); return new['id']
+    def item(self,item_id): return next(x for group in self.tree.values() for x in group if x['id']==item_id)
     def __enter__(self): return self
     def __exit__(self,*args): pass
 

@@ -1,10 +1,11 @@
+name: payroll-distributor
 services:
   payroll:
     build: .
     restart: unless-stopped
     env_file: .env
     ports:
-      - '${APP_BIND:-10.9.25.19}:${APP_PORT:-8090}:8080'
+      - '${APP_BIND:-127.0.0.1}:${APP_PORT:-8090}:8080'
     volumes:
       - payroll_data:/data
       - ./config:/app/config:ro

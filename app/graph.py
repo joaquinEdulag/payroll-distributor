@@ -156,7 +156,38 @@ class Graph:
         return root_id
 
     def children(self, parent):
-        return self.pages(f'/drives/{enc(self.drive_id)}/items/{enc(parent)}/children?$select=id,name,folder,file,size')
+        return self.pages(f'/drives/{enc(self.drive_id)}/items/{enc(parent)}/children?$select=id,name,folder,file,size,webUrl,createdDateTime,lastModifiedDateTime')
+
+    def item(self, item_id):
+        return self.call('GET', f'/drives/{enc(self.drive_id)}/items/{enc(item_id)}?$select=id,name,folder,file,size,webUrl,createdDateTime,lastModifiedDateTime,parentReference')
+
+    def download(self, item_id):
+        # Graph normally redirects to a short-lived private URL. Never return
+        # that URL or the app token to the caller. Limit size and redirect hosts.
+        path=f'{GRAPH}/drives/{enc(self.drive_id)}/items/{enc(item_id)}/content'
+        headers={'Authorization':'Bearer '+self.access_token()}
+        for _ in range(3):
+            try:
+                with self.http.stream('GET',path,headers=headers) as r:
+                    if r.status_code in (301,302,303,307,308):
+                        target=r.headers.get('location',''); u=urlsplit(target)
+                        if u.scheme!='https' or not u.hostname or not u.hostname.endswith('.sharepoint.com') or u.username or u.password or u.port:
+                            raise GraphError('descarga_url_no_permitida')
+                        path,headers=target,{}
+                        continue
+                    if r.status_code!=200:
+                        raise GraphError(f'descarga_http_{r.status_code}',r.status_code)
+                    data=bytearray()
+                    for chunk in r.iter_bytes():
+                        data.extend(chunk)
+                        if len(data)>self.s.max_pdf:
+                            raise GraphError('descarga_supera_limite')
+                    if not data.startswith(b'%PDF-'):
+                        raise GraphError('descarga_no_es_pdf')
+                    return bytes(data)
+            except httpx.RequestError:
+                raise GraphError('descarga_no_disponible') from None
+        raise GraphError('descarga_redirecciones_excesivas')
 
     def create_folder(self, parent, name):
         path = f'/drives/{enc(self.drive_id)}/items/{enc(parent)}/children'

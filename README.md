@@ -1,6 +1,6 @@
 # Payroll Distributor | Edulag, Pentágono y Tequilera
 
-Servicio interno autónomo para clasificar recibos semanales PDF de un ZIP y almacenar solamente periodos faltantes en SharePoint Online. Python 3.13, FastAPI, Docker Compose, Microsoft Graph, SQLite. No necesita instalar Python en Debian ni conectarse al ERP.
+Gestor documental de RH v2: distribuye recibos semanales PDF, sincroniza históricos de SharePoint Online y controla firmas manuales por periodo. Python 3.13, FastAPI, Docker Compose, Microsoft Graph, SQLite. El servicio se ejecuta en Docker y no depende del ERP. Consulta [DEPLOY.md](DEPLOY.md) para versionado GitHub y despliegue automático, y [GESTOR_RH.md](GESTOR_RH.md) para las nuevas funciones y Entra ID.
 
 ## 1. Antes de levantar el servicio
 
@@ -160,7 +160,7 @@ SHAREPOINT_ROOT_PATH='Recibos de Nominas'
 DRY_RUN=true
 ```
 
-Los valores `COMPANIES_JSON` y `config/patterns.json` ya incluyen tus tres empresas y las dos nomenclaturas proporcionadas. No es necesario editarlos si no cambian las reglas. Edita `config/employees.json`, que se entrega deliberadamente vacío por privacidad. `config/employees.example.json` enseña la estructura con datos ficticios; no lo uses como catálogo real.
+Los valores `COMPANIES_JSON` y `config/patterns.json` ya incluyen tus tres empresas y las dos nomenclaturas proporcionadas. No es necesario editarlos si no cambian las reglas. Crea o conserva tu `config/employees.json` local, que se excluye del repositorio y del ZIP por privacidad. `config/employees.example.json` enseña la estructura con datos ficticios; no lo uses como catálogo real.
 
 ```json
 {
@@ -194,19 +194,19 @@ docker compose ps
 docker compose logs --tail=100 payroll
 ```
 
-Si el servicio inicia correctamente, su puerto está publicado solo en `127.0.0.1:8080` del Debian. Para acceder desde tu PC por SSH (en una terminal local, no en el servidor):
+Con `.env.example` nuevo, el servicio está publicado solo en `127.0.0.1:8090` del Debian; tu `.env` anterior prevalece. Para acceder desde tu PC por SSH (en una terminal local, no en el servidor):
 
 ```bash
-ssh -N -L 8080:127.0.0.1:8080 usuario@IP_DEL_SERVIDOR
+ssh -N -L 8090:127.0.0.1:8090 usuario@IP_DEL_SERVIDOR
 ```
 
-Abre http://127.0.0.1:8080 en el navegador de tu PC. El tráfico viaja por SSH. También está disponible `/docs` (Swagger). Para uso regular de RRHH desde una red interna, coloca un proxy HTTPS autenticado con los controles de acceso de la organización y el límite de carga correspondiente. No publiques el servicio mediante HTTP directo a internet ni cambies `APP_BIND` a `0.0.0.0` sin protegerlo.
+Abre http://127.0.0.1:8090 en el navegador de tu PC. El tráfico viaja por SSH. También está disponible `/docs` (Swagger). Para uso regular de RRHH desde una red interna, coloca un proxy HTTPS autenticado con los controles de acceso de la organización y el límite de carga correspondiente. No publiques el servicio mediante HTTP directo a internet ni cambies `APP_BIND` a `0.0.0.0` sin protegerlo.
 
-La interfaz solicita `API_KEY`, permite elegir un ZIP, simular, subir, consultar trabajos y descargar el reporte JSON. El token no se guarda en localStorage ni se manda a Microsoft. La misma clave permite leer los reportes de todos los trabajos: otórgala solo a operadores autorizados. El registro de trabajos no identifica a operadores individualmente; si lo necesitas, integra el API con identidad corporativa o un proxy que registre el principal autenticado.
+La interfaz incorpora Inicio, Importar recibos, Empleados, Control de firmas, Historial e Incidencias. En `AUTH_MODE=key` solicita `API_KEY` solo para pruebas; la clave no identifica individualmente. En `AUTH_MODE=entra`, autentica operadores mediante una aplicación Entra separada, roles y cookie segura. Consulta [GESTOR_RH.md](GESTOR_RH.md).
 
 ## 5. Comprobación antes de permitir escritura
 
-1. En la interfaz, introduce `API_KEY` y pulsa **Verificar conexión**. Debe responder `status: ok`, con `site_id`, `drive_id`, `dry_run: true` y `check: read_only`. Esta operación verifica autenticación, lectura, sitio, biblioteca y raíz, no escritura.
+1. En la interfaz, inicia sesión y en **Importar recibos** pulsa **Verificar conexión**. Debe responder `status: ok`, con `site_id`, `drive_id`, `dry_run: true` y `check: read_only`. Esta operación verifica autenticación, lectura, sitio, biblioteca y raíz, no escritura.
 2. Con `DRY_RUN=true`, selecciona un ZIP pequeño de prueba (idealmente un sitio o biblioteca de pruebas con datos ficticios). Pulsa **Simular carga**. El informe debe señalar `would_upload` para periodos nuevos, `duplicate_sharepoint` para existentes, `duplicate_zip` para repeticiones y `rejected` para desconocidos. Comprueba manualmente los destinos y carpetas previstas. No debe cambiar nada en SharePoint.
 3. Tras validar con RRHH, cambia `DRY_RUN=false` en `.env` y recrea el contenedor: `docker compose up -d --force-recreate`. Mantén una copia del ZIP original bajo control de RRHH.
 4. Realiza una carga de prueba con un único PDF válido y confirma que el archivo aparece en la empresa, empleado y año correctos. Vuelve a enviar el mismo ZIP, y luego un archivo con la otra nomenclatura del mismo periodo. Ambos deben omitirse. Revisa los permisos de los usuarios finales sobre el documento.
@@ -222,7 +222,7 @@ Si falla la verificación, revisa:
 
 ## 6. Contrato de la API
 
-Base `http://127.0.0.1:8080/api/v1`. Todas las rutas salvo `GET /health` requieren cabecera `Authorization: Bearer API_KEY`. Los ZIP se reciben por `multipart/form-data` con el único campo `file`; el cliente debe enviar Content-Length. `POST` devuelve 202 y UUID, no el resultado inmediato. `DRY_RUN=true` impide escritura incluso usando `/upload`.
+Ejemplo base de pruebas `http://127.0.0.1:8090/api/v1` (adapta al puerto real). En modo clave todas las rutas API salvo `GET /health` requieren `Authorization: Bearer API_KEY`; en modo Entra se requiere sesión individual. Las nuevas rutas se documentan en [GESTOR_RH.md](GESTOR_RH.md). Los ZIP se reciben por `multipart/form-data` con el único campo `file`; el cliente debe enviar Content-Length. `POST` devuelve 202 y UUID, no el resultado inmediato. `DRY_RUN=true` impide escritura incluso usando `/upload`.
 
 | Método | Ruta | Función |
 |---|---|---|
@@ -238,25 +238,25 @@ Ejemplo con `curl` (no escribas la clave directamente en el historial de comando
 ```bash
 read -rsp 'API key: ' API_KEY; echo
 curl -fsS -H "Authorization: Bearer $API_KEY" \
-  http://127.0.0.1:8080/api/v1/health/sharepoint
+  http://127.0.0.1:8090/api/v1/health/sharepoint
 curl -fsS -H "Authorization: Bearer $API_KEY" \
-  -F 'file=@nominas.zip' http://127.0.0.1:8080/api/v1/payroll/preview
+  -F 'file=@nominas.zip' http://127.0.0.1:8090/api/v1/payroll/preview
 # Sustituye JOB_ID por el UUID devuelto:
 curl -fsS -H "Authorization: Bearer $API_KEY" \
-  http://127.0.0.1:8080/api/v1/jobs/JOB_ID/report
+  http://127.0.0.1:8090/api/v1/jobs/JOB_ID/report
 unset API_KEY
 ```
 
-Estados de trabajo: `queued`, `running`, `completed`, `completed_with_errors`, `failed`. Resultados por archivo: `uploaded`, `would_upload`, `duplicate_sharepoint`, `duplicate_zip`, `rejected`, `error`, `ignored`. Los errores generales de ZIP, acceso o conexión pueden producir trabajo `failed` con una razón general y sin detalle de cada archivo. La previsualización es orientativa: la carga vuelve a consultar SharePoint, no reutiliza ciegamente el plan.
+Estados de trabajo: `queued`, `running`, `completed`, `completed_with_errors`, `failed`. Resultados por archivo: `uploaded`, `would_upload`, `duplicate_sharepoint`, `duplicate_zip`, `rejected`, `error`, `ignored`, `review`. Los errores generales de ZIP, acceso o conexión pueden producir trabajo `failed` con una razón general y sin detalle de cada archivo. La previsualización es orientativa: la carga vuelve a consultar SharePoint, no reutiliza ciegamente el plan.
 
 ## 7. Reglas y estructura
 
 - Firma: `RE_8100_Semanal_2026_10_296_FCA.pdf`; correo: `RE8100S2026-49-295-330.pdf`. Ambas expresiones son estrictas y extensibles; admiten mayúsculas/minúsculas y guion/guion bajo donde se han definido separadores. No buscan cualquier conjunto de números en cualquier archivo. No se interpreta el contenido del recibo ni se verifica que coincida con el nombre.
-- Identidad: `(empresa, empleado, año, semana)`, con semana normalizada a entero 1–53. No se calcula el calendario ISO ni se infiere el año de una fecha; se confía en el periodo de nómina del nombre. Solo nómina semanal ordinaria. Si hay varias nóminas legítimas por semana o versiones corregidas, define otra política antes de usar el servicio.
+- Identidad: `(empresa, empleado, año, semana)`, con semana normalizada a entero 1–53. No se calcula el calendario ISO ni se infiere el año de una fecha; se confía en el periodo de nómina del nombre. La importación automática conserva la protección semanal ordinaria; varios comprobantes legítimos requieren revisión y pueden indexarse individualmente desde SharePoint.
 - Recorre todas las entradas del ZIP incluidas en subcarpetas sin extraerlas al sistema de archivos. ZIP internos adicionales no se descomprimen. Rechaza rutas de escape, enlaces, ZIP cifrados, exceso de tamaño/ratio, PDF ilegible o cifrado. El análisis PDF es estructural y no constituye análisis antivirus, ni validación de firmas electrónicas ni CFDI. Solo operadores confiables deben subir documentos.
 - Busca el empleado por prefijo exacto `NNN - ` dentro de su empresa. Si existe con otro nombre, reutiliza esa carpeta. Si hay dos coincidencias, rechaza. Crea carpeta de empleado y de año si faltan. No mueve, renombra ni elimina documentos remotos.
 - Lista todos los archivos del año mediante paginación de Graph. Compara periodos sin importar sufijo o formato. Por defecto, un PDF existente no reconocible, una subcarpeta inesperada o un PDF mal clasificado bloquea el destino para evitar duplicados inadvertidos. Corrige la nomenclatura/configuración antes de desactivar `STRICT_EXISTING_PDFS`.
-- En un ZIP con varias versiones válidas de un mismo periodo, se elige la prioridad más baja (firma por defecto). Si el PDF de firma es inválido, se puede elegir la versión válida de correo. No sobrescribe, ni guarda ambos formatos. Los duplicados dentro del ZIP muestran qué archivo fue seleccionado.
+- En un ZIP con varias versiones válidas de un mismo periodo, se elige la prioridad más baja (firma por defecto) únicamente si el contenido es idéntico. Si difiere, el grupo se envía a revisión sin subir ninguno. Si el PDF de firma es inválido, se puede elegir la versión válida de correo. No sobrescribe, ni guarda ambos formatos. Los duplicados dentro del ZIP muestran qué archivo fue seleccionado.
 - Conserva el nombre original (`PRESERVE_ORIGINAL_FILENAME=true`). Si se cambia a `false`, usa un nombre semanal canónico determinista compatible con los patrones de fábrica, reforzando la protección frente a cargas simultáneas con el mismo nombre. No renombra lo que ya está almacenado.
 - Una única cola secuencial y un bloqueo `flock` en el volumen local evitan que dos trabajos del servicio escriban a la vez. Crea sesiones de carga Graph con política `fail`; cada PDF ocupa un solo fragmento (<60 MiB), limitado a 20 MiB por defecto. Nunca se usa la operación PUT de reemplazo de un archivo existente. Respeta Retry-After de Graph en los reintentos; si solicita esperar más de 300 s, reporta error en vez de reintentar demasiado pronto.
 - SQLite registra un bloqueo de seguridad antes de iniciar una subida. Ante una respuesta incierta o caída, la siguiente carga revisa SharePoint: si encuentra el periodo lo omite y libera el bloqueo; si no, informa `periodo_pendiente_verificacion` en vez de arriesgar un duplicado. Si estás seguro de que no se guardó nada y no existe sesión de carga pendiente, puedes liberar manualmente el bloqueo (sección 8).
@@ -284,8 +284,8 @@ Recibos de Nominas/
 
 - `docker compose stop payroll` detiene sin borrar volumen. Un trabajo interrumpido vuelve a la cola cuando el worker arranca; se reevalúa completo, así que los periodos que ya se hayan guardado pueden figurar como duplicados. La propiedad `attempts` identifica reintentos.
 - `docker compose up -d --force-recreate` aplica cambios de `.env`. Antes de cambiar catálogo/rutas/patrones, vacía la cola. No reutilices el volumen para otro destino SharePoint sin revisar bloqueos.
-- El ZIP se guarda temporalmente en el volumen `payroll_data`, se elimina al finalizar y se conservan informes por `REPORT_RETENTION_DAYS` (30 por defecto). Los informes incluyen nombres de archivo, números de empleado y destinos; restringe el acceso al servidor, a las copias de seguridad y al volumen. El borrado lógico no es borrado seguro. Protege el almacenamiento con cifrado y políticas de retención de la organización. No uses `docker compose down -v` salvo que pretendas borrar trabajos, bloqueos y reportes.
-- Los valores de fábrica permiten 5 trabajos pendientes de 500 MiB, más espacio temporal de recepción. Reserva espacio holgado en disco y establece límites del proxy/servidor. Configura alertas de disco, errores del contenedor y caducidad de credenciales. Limita los usuarios/redes que tienen acceso. No hay SSO, análisis de malware ni cifrado de volumen incorporados.
+- El ZIP se guarda temporalmente en el volumen `payroll_data`, se elimina al finalizar y se conservan informes por `REPORT_RETENTION_DAYS` (30 por defecto). Los informes incluyen nombres de archivo, números de empleado y destinos; restringe el acceso al servidor, a las copias de seguridad y al volumen. El borrado lógico no es borrado seguro. Protege el almacenamiento con cifrado y políticas de retención de la organización. No uses `docker compose down -v`: eliminaría trabajos, bloqueos, reportes, catálogo y firmas.
+- Los valores de fábrica permiten 5 trabajos pendientes de 500 MiB, más espacio temporal de recepción. Reserva espacio holgado en disco y establece límites del proxy/servidor. Configura alertas de disco, errores del contenedor y caducidad de credenciales. Limita los usuarios/redes que tienen acceso. Existe login Entra opcional para operadores, obligatorio para la operación productiva; no hay análisis de malware ni cifrado de volumen incorporados.
 - No elimines registros de seguridad sin investigar. Para consultar periodos pendientes:
 
 ```bash
@@ -315,4 +315,4 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Incluye pruebas de parser, catálogo, ZIP, prioridad, duplicados, rutas existentes, seguridad, credenciales de certificado, HTTP simulado de Graph, persistencia y API. Pruebas ejecutadas durante la preparación: 27 satisfactorias. No se probó Docker Engine ni un tenant real en el entorno de generación. La primera carga real y la revisión de acceso, seguridad de dependencias y operación corresponden al despliegue de la organización. Las dependencias directas están fijadas a las versiones utilizadas en las pruebas locales; no hay un lockfile de dependencias transitivas ni una auditoría de vulnerabilidades.
+Incluye pruebas de parser, catálogo, ZIP, prioridad, duplicados, rutas existentes, seguridad, credenciales de certificado, HTTP simulado de Graph, persistencia y API. Pruebas ejecutadas durante la preparación de v2: 42 satisfactorias. No se probó Docker Engine ni un tenant real en el entorno de generación. La primera carga real y la revisión de acceso, seguridad de dependencias y operación corresponden al despliegue de la organización. Las dependencias directas están fijadas a las versiones utilizadas en las pruebas locales; no hay un lockfile de dependencias transitivas ni una auditoría de vulnerabilidades.

@@ -69,3 +69,31 @@ def test_connect_site_and_library(settings):
         return httpx.Response(404,json={})
     with Graph(settings,httpx.Client(transport=httpx.MockTransport(mock))) as g:
         assert g.connect()=='payrollroot' and g.site_id=='site' and g.drive_id=='drive'
+
+
+def test_private_download_redirect(settings):
+    requests=[]
+    def mock(req):
+        requests.append(req)
+        if req.url.host=='login.microsoftonline.com':
+            return httpx.Response(200,json={'access_token':'token','expires_in':3600})
+        if req.url.host=='graph.microsoft.com':
+            assert req.headers['authorization']=='Bearer token'
+            return httpx.Response(302,headers={'Location':'https://example.sharepoint.com/private-download'})
+        assert req.url.host=='example.sharepoint.com' and 'authorization' not in req.headers
+        return httpx.Response(200,content=b'%PDF-1.7\n')
+    with Graph(settings,httpx.Client(transport=httpx.MockTransport(mock))) as g:
+        g.drive_id='drive'
+        assert g.download('id')==b'%PDF-1.7\n'
+        settings.max_pdf=4
+        with pytest.raises(GraphError,match='descarga_supera_limite'):g.download('id')
+
+
+def test_download_redirect_untrusted_host(settings):
+    def mock(req):
+        if req.url.host=='login.microsoftonline.com':
+            return httpx.Response(200,json={'access_token':'token','expires_in':3600})
+        return httpx.Response(302,headers={'Location':'https://example.evil.test/private-download'})
+    with Graph(settings,httpx.Client(transport=httpx.MockTransport(mock))) as g:
+        g.drive_id='drive'
+        with pytest.raises(GraphError,match='descarga_url_no_permitida'):g.download('id')

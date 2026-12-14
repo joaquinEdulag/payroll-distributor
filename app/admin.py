@@ -1,6 +1,6 @@
 """Offline administration: stop the service before clearing a safety fence."""
 import argparse
-import fcntl
+from .locking import try_lock
 import json
 import re
 
@@ -21,9 +21,9 @@ def main():
         print(json.dumps(store.list_uncertain(),indent=2)); return
     if not re.fullmatch(r'[0-9]+:[0-9]+:[0-9]{4}:[0-9]{1,2}',args.period):
         parser.error('Periodo invalido')
-    with (store.dir/'worker.lock').open('a') as lock:
+    with (store.dir/'worker.lock').open('a+b') as lock:
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            try_lock(lock)
         except BlockingIOError:
             parser.error('Detener primero el servicio payroll')
         c,e,y,w=args.period.split(':')
