@@ -20,7 +20,7 @@ main() {
   git fetch origin "$branch"
   target=$(git rev-parse FETCH_HEAD)
   git merge-base --is-ancestor HEAD "$target" || { echo 'La rama local diverge o tiene commits no publicados. No se hara reset.' >&2; exit 1; }
-  git merge --ff-only "$target"
+  (umask 022; git merge --ff-only "$target")
   commit=$(git rev-parse HEAD)
   [[ "$commit" == "$target" ]] || { echo 'HEAD no coincide con la revision remota.' >&2; exit 1; }
   echo "==> Revision: $commit"
